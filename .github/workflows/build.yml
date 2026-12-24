@@ -1,0 +1,55 @@
+name: Build KesTuner
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Compute build version
+        shell: pwsh
+        run: |
+          # Версия: 1.0.<номер запуска>. Каждая удачная сборка получает свой номер.
+          $v = "1.0.${{ github.run_number }}"
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Publish single-file exe
+        shell: pwsh
+        run: |
+          dotnet publish KesTuner/KesTuner.csproj -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:Version=$env:VERSION `
+            -p:FileVersion=$env:VERSION -p:AssemblyVersion=$env:VERSION `
+            -o publish
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Rename-Item publish/KesTuner.exe "KesTuner-$env:VERSION.exe"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KesTuner-${{ env.VERSION }}
+          path: publish/KesTuner-${{ env.VERSION }}.exe
+
+      - name: Create release tag for successful build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "v$env:VERSION"
+          gh release create $tag "publish/KesTuner-$env:VERSION.exe" `
+            --target $env:GITHUB_SHA `
+            --title "KES Tuner $env:VERSION" `
+            --notes "Сборка $env:VERSION из коммита $env:GITHUB_SHA"
