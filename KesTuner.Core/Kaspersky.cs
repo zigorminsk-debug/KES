@@ -1,14 +1,12 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Text;
 using Microsoft.Win32;
 
 namespace KesTuner
 {
-    internal static class KavLocator
+    public static class KavLocator
     {
         private static readonly string[] Prefixes =
         {
@@ -32,7 +30,7 @@ namespace KesTuner
                             if (display == null || !Prefixes.Any(p => display.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
                                 continue;
 
-                            var loc = (k.GetValue("InstallLocation") as string);
+                            var loc = k.GetValue("InstallLocation") as string;
                             var info = Build(display, loc == null ? null : loc.TrimEnd('\\'));
                             if (info != null)
                             {
@@ -78,44 +76,15 @@ namespace KesTuner
         }
     }
 
-    internal static class KavCommand
+    public static class KavCommand
     {
-        // Выполняет команду avp.com/avp.exe и возвращает вывод. Пароли сюда не передаются.
         public static string Run(KavInfo kav, string args)
         {
-            try
-            {
-                var psi = new ProcessStartInfo(kav.CommandExe, args)
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    StandardOutputEncoding = Util.OemEncoding(),
-                    StandardErrorEncoding = Util.OemEncoding(),
-                    WorkingDirectory = Path.GetTempPath()
-                };
-                using (var p = Process.Start(psi))
-                {
-                    var outTask = p.StandardOutput.ReadToEndAsync();
-                    var errTask = p.StandardError.ReadToEndAsync();
-                    if (!p.WaitForExit(180000))
-                    {
-                        try { p.Kill(); } catch (Exception) { }
-                        return "Таймаут 180 с: процесс остановлен.";
-                    }
-                    p.WaitForExit();
-                    var sb = new StringBuilder();
-                    sb.AppendLine(outTask.Result.Trim());
-                    sb.AppendLine(errTask.Result.Trim());
-                    sb.AppendLine("Код возврата: " + p.ExitCode);
-                    return sb.ToString();
-                }
-            }
-            catch (Exception ex)
-            {
-                return "Не удалось выполнить команду: " + ex.Message;
-            }
+            var res = ProcessRunner.Run(kav.CommandExe, args, 180000, Util.Oem());
+            if (res.TimedOut) return "Таймаут 180 с: процесс остановлен.";
+            if (res.StartError != null) return "Не удалось выполнить команду: " + res.StartError;
+            return res.Output.Trim() + Environment.NewLine + res.Error.Trim() + Environment.NewLine +
+                   "Код возврата: " + res.ExitCode;
         }
     }
 }

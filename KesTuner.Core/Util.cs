@@ -7,7 +7,7 @@ using System.Text;
 
 namespace KesTuner
 {
-    internal static class Util
+    public static class Util
     {
         public static readonly StringComparer Ic = StringComparer.OrdinalIgnoreCase;
 
@@ -16,7 +16,7 @@ namespace KesTuner
             return o == null || o == DBNull.Value ? "" : o.ToString();
         }
 
-        // Разбор списка через «;», «,» не используем: пути Windows могут содержать запятые
+        // Разделитель «;» или перевод строки. Запятую не используем: в путях Windows она встречается.
         public static List<string> SplitList(string text)
         {
             return (text ?? "")
@@ -51,18 +51,23 @@ namespace KesTuner
             }
         }
 
-        // Вывод avp.com в консоли Windows идёт в OEM-кодировке (866 для русской системы)
-        public static Encoding OemEncoding()
+        public static Encoding GetCodePage(int codePage)
         {
             try
             {
-                Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
-                return Encoding.GetEncoding(866);
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                return Encoding.GetEncoding(codePage);
             }
             catch (Exception)
             {
                 return Encoding.UTF8;
             }
+        }
+
+        // Вывод консольных утилит Windows (avp.com, rac.exe, sc.exe) идёт в OEM-кодировке
+        public static Encoding Oem()
+        {
+            return GetCodePage(866);
         }
     }
 }

@@ -27,8 +27,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Подключение к MS SQL для чтения sys.master_files, sys.databases, msdb -->
-    <PackageReference Include="Microsoft.Data.SqlClient" Version="5.2.2" />
+    <ProjectReference Include="..\KesTuner.Core\KesTuner.Core.csproj" />
   </ItemGroup>
 
 </Project>

@@ -8,8 +8,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using KesTuner;
 
-namespace KesTuner
+namespace KesTuner.App
 {
     internal sealed class MainForm : Form
     {
@@ -23,7 +24,8 @@ namespace KesTuner
         private readonly ToolStripStatusLabel statusText = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
 
         private TextBox txtLogin, txtPassword, txtExtraSql, txtOneCRoots, txtSummary;
-        private CheckBox chkWinAuth;
+        private TextBox txtRas, txtClusterUser, txtClusterPwd;
+        private CheckBox chkWinAuth, chkTrustCert;
         private Button btnRun;
         private TextBox txtFilter;
         private ListView lv;
@@ -36,8 +38,8 @@ namespace KesTuner
             Text = "KES Tuner " + Application.ProductVersion + " — настройка Kaspersky для 1С и MS SQL";
             Font = new System.Drawing.Font("Segoe UI", 9F);
             Width = 1140;
-            Height = 800;
-            MinimumSize = new Size(960, 640);
+            Height = 820;
+            MinimumSize = new Size(960, 680);
             StartPosition = FormStartPosition.CenterScreen;
 
             BuildConnectTab();
@@ -72,29 +74,51 @@ namespace KesTuner
 
             chkWinAuth = new CheckBox
             {
-                Text = "Использовать Windows-аутентификацию (вход под текущим администратором)",
-                Location = new Point(15, 70),
+                Text = "Windows-аутентификация (вход под текущим администратором)",
+                Location = new Point(15, 68),
                 AutoSize = true
             };
             tabConnect.Controls.Add(chkWinAuth);
 
-            AddLabel(tabConnect, "Дополнительные серверы SQL через «;» (например SQL01 или SQL01\\SQLEXPRESS):", 15, 100);
-            txtExtraSql = AddText(tabConnect, 15, 122, 705);
+            chkTrustCert = new CheckBox
+            {
+                Text = "Не проверять сертификат SQL (только в доверенной сети)",
+                Location = new Point(420, 68),
+                AutoSize = true
+            };
+            tabConnect.Controls.Add(chkTrustCert);
 
-            AddLabel(tabConnect, "Папки для поиска файловых баз 1С через «;» (например D:\\1C;E:\\Bases). Ищутся файлы 1Cv8.1CD:", 15, 155);
-            txtOneCRoots = AddText(tabConnect, 15, 177, 705);
+            AddLabel(tabConnect, "Дополнительные серверы SQL через «;» (например SQL01 или SQL01\\SQLEXPRESS):", 15, 98);
+            txtExtraSql = AddText(tabConnect, 15, 120, 705);
 
-            btnRun = AddButton(tabConnect, "Исследовать систему", 15, 215, 260, 40, async (s, e) => await RunDiscoveryAsync());
-            AddLabel(tabConnect, "Найдёт Kaspersky, установки 1С, базы 1С, экземпляры SQL, их файлы и бэкапы, и подготовит пункты для вставки в KES.", 290, 228);
+            AddLabel(tabConnect, "Папки для поиска файловых баз 1С через «;» (например D:\\1C;E:\\Bases). Ищутся файлы 1Cv8.1CD:", 15, 150);
+            txtOneCRoots = AddText(tabConnect, 15, 172, 705);
+
+            AddLabel(tabConnect, "Адрес RAS (rac):", 15, 202);
+            txtRas = AddText(tabConnect, 15, 224, 200);
+            txtRas.Text = "localhost:1545";
+
+            AddLabel(tabConnect, "Пользователь кластера 1С (необязательно):", 230, 202);
+            txtClusterUser = AddText(tabConnect, 230, 224, 240);
+
+            AddLabel(tabConnect, "Пароль кластера (необязательно):", 485, 202);
+            txtClusterPwd = AddText(tabConnect, 485, 224, 235);
+            txtClusterPwd.UseSystemPasswordChar = true;
+
+            btnRun = AddButton(tabConnect, "Исследовать систему", 15, 262, 260, 40, async (s, e) => await RunDiscoveryAsync());
+            AddButton(tabConnect, "Сохранить профиль", 290, 262, 170, 40, (s, e) => SaveProfile());
+            AddButton(tabConnect, "Загрузить профиль", 470, 262, 170, 40, (s, e) => LoadProfile());
+            AddLabel(tabConnect, "Профиль не содержит паролей.", 655, 274);
 
             txtSummary = new TextBox
             {
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
-                Location = new Point(15, 275),
-                Size = new Size(1080, 430),
-                Font = new System.Drawing.Font("Consolas", 9.5F)
+                Location = new Point(15, 315),
+                Size = new Size(1080, 400),
+                Font = new System.Drawing.Font("Consolas", 9.5F),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
             };
             tabConnect.Controls.Add(txtSummary);
         }
@@ -125,8 +149,8 @@ namespace KesTuner
 
             AddButton(tabPaths, "Копировать выбранное", 10, 595, 200, 34, (s, e) => CopySelected());
             AddButton(tabPaths, "Копировать всё (видимое)", 220, 595, 200, 34, (s, e) => CopyAll());
-            AddButton(tabPaths, "Сохранить отчёт и CSV", 430, 595, 200, 34, (s, e) => SaveReport());
-            AddButton(tabPaths, "Открыть папку отчётов", 640, 595, 200, 34, (s, e) => OpenReportDir());
+            AddButton(tabPaths, "Сохранить отчёт, CSV и HTML", 430, 595, 220, 34, (s, e) => SaveReport());
+            AddButton(tabPaths, "Открыть папку отчётов", 660, 595, 200, 34, (s, e) => OpenReportDir());
         }
 
         private void BuildInstrTab()
@@ -158,13 +182,14 @@ namespace KesTuner
             };
             tabKav.Controls.Add(txtKavInfo);
 
-            AddButton(tabKav, "Статус защиты (STATUS)", 10, 120, 200, 34, async (s, e) => await RunKavAsync("STATUS", "STATUS"));
-            AddButton(tabKav, "Профили EXPORT (HELP EXPORT)", 220, 120, 230, 34, async (s, e) => await RunKavAsync("HELP EXPORT", "HELP EXPORT"));
-            AddLabel(tabKav, "Профиль:", 462, 129);
-            txtProfile = AddText(tabKav, 520, 126, 150);
-            AddButton(tabKav, "Экспорт настроек (KES)", 680, 120, 220, 34, async (s, e) => await ExportAsync());
+            AddButton(tabKav, "Статус защиты (STATUS)", 10, 110, 200, 34, async (s, e) => await RunKavAsync("STATUS", "STATUS"));
+            AddButton(tabKav, "Профили EXPORT (HELP EXPORT)", 220, 110, 230, 34, async (s, e) => await RunKavAsync("HELP EXPORT", "HELP EXPORT"));
+            AddLabel(tabKav, "Профиль:", 462, 119);
+            txtProfile = AddText(tabKav, 520, 116, 150);
+            AddButton(tabKav, "Экспорт настроек (KES)", 680, 110, 220, 34, async (s, e) => await ExportAsync());
 
-            AddButton(tabKav, "Оптимизация Windows для сервера", 10, 160, 280, 34, async (s, e) => await TuningAsync());
+            AddButton(tabKav, "Оптимизация Windows для сервера", 10, 150, 280, 34, async (s, e) => await TuningAsync());
+            AddButton(tabKav, "Проверка после настройки", 300, 150, 280, 34, async (s, e) => await HealthAsync());
 
             txtKavOut = new TextBox
             {
@@ -172,8 +197,8 @@ namespace KesTuner
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Both,
                 WordWrap = false,
-                Location = new Point(10, 205),
-                Size = new Size(1080, 450),
+                Location = new Point(10, 195),
+                Size = new Size(1080, 460),
                 Font = new System.Drawing.Font("Consolas", 9.5F),
                 Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
             };
@@ -217,7 +242,7 @@ namespace KesTuner
             return b;
         }
 
-        // ---------------- запуск ----------------
+        // ---------------- запуск и профили ----------------
 
         private void OnLoad()
         {
@@ -229,28 +254,81 @@ namespace KesTuner
             }
             rtbInstr.Text = Instructions.Text(null);
             Log("Программа запущена. Версия " + Application.ProductVersion);
+
+            if (File.Exists(ProfileStore.DefaultPath))
+            {
+                ApplyProfile(ProfileStore.Load(ProfileStore.DefaultPath));
+                Log("Загружен профиль: " + ProfileStore.DefaultPath);
+            }
             SetStatus("Введите данные SQL при необходимости и нажмите «Исследовать систему».");
+        }
+
+        private void ApplyProfile(SavedProfile p)
+        {
+            if (p == null) return;
+            txtLogin.Text = p.SqlLogin ?? "";
+            chkWinAuth.Checked = p.UseWindowsAuth;
+            chkTrustCert.Checked = p.TrustServerCertificate;
+            txtRas.Text = string.IsNullOrEmpty(p.RasHost) ? "localhost:1545" : p.RasHost;
+            txtClusterUser.Text = p.ClusterUser ?? "";
+            txtExtraSql.Text = string.Join("; ", p.ExtraSqlServers ?? new List<string>());
+            txtOneCRoots.Text = string.Join("; ", p.OneCSearchRoots ?? new List<string>());
+        }
+
+        private void SaveProfile()
+        {
+            var p = new SavedProfile
+            {
+                SqlLogin = txtLogin.Text.Trim(),
+                UseWindowsAuth = chkWinAuth.Checked,
+                TrustServerCertificate = chkTrustCert.Checked,
+                RasHost = txtRas.Text.Trim(),
+                ClusterUser = txtClusterUser.Text.Trim(),
+                ExtraSqlServers = Util.SplitList(txtExtraSql.Text),
+                OneCSearchRoots = Util.SplitList(txtOneCRoots.Text)
+            };
+            ProfileStore.Save(p, ProfileStore.DefaultPath);
+            Log("Профиль сохранён: " + ProfileStore.DefaultPath + " (без паролей)");
+            SetStatus("Профиль сохранён (без паролей): " + ProfileStore.DefaultPath);
+        }
+
+        private void LoadProfile()
+        {
+            if (!File.Exists(ProfileStore.DefaultPath))
+            {
+                SetStatus("Профиль не найден: " + ProfileStore.DefaultPath);
+                return;
+            }
+            ApplyProfile(ProfileStore.Load(ProfileStore.DefaultPath));
+            Log("Профиль загружен: " + ProfileStore.DefaultPath);
+            SetStatus("Профиль загружен. Пароли нужно ввести заново.");
+        }
+
+        private DiscoveryOptions CurrentOptions()
+        {
+            return new DiscoveryOptions
+            {
+                SqlLogin = txtLogin.Text.Trim(),
+                SqlPassword = txtPassword.Text,
+                UseWindowsAuth = chkWinAuth.Checked,
+                TrustServerCertificate = chkTrustCert.Checked,
+                RasHost = string.IsNullOrWhiteSpace(txtRas.Text) ? "localhost:1545" : txtRas.Text.Trim(),
+                ClusterUser = txtClusterUser.Text.Trim(),
+                ClusterPassword = txtClusterPwd.Text,
+                ExtraSqlServers = Util.SplitList(txtExtraSql.Text),
+                OneCSearchRoots = Util.SplitList(txtOneCRoots.Text)
+            };
         }
 
         private async Task RunDiscoveryAsync()
         {
             btnRun.Enabled = false;
             SetStatus("Исследование системы... Подождите, это может занять до минуты.");
-
-            var opt = new DiscoveryOptions
-            {
-                SqlLogin = txtLogin.Text.Trim(),
-                SqlPassword = txtPassword.Text,
-                UseWindowsAuth = chkWinAuth.Checked,
-                ExtraSqlServers = Util.SplitList(txtExtraSql.Text),
-                OneCSearchRoots = Util.SplitList(txtOneCRoots.Text)
-            };
-
+            var opt = CurrentOptions();
             try
             {
                 var result = await Task.Run(() => Discovery.Run(opt));
-                txtPassword.Clear();
-                opt.SqlPassword = "";
+                ClearPasswords(opt);
 
                 last = result;
                 foreach (var line in result.Log) Log(line);
@@ -261,6 +339,7 @@ namespace KesTuner
             }
             catch (Exception ex)
             {
+                ClearPasswords(opt);
                 Log("ОШИБКА: " + ex);
                 MessageBox.Show(this, ex.Message, "Ошибка исследования", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -268,6 +347,15 @@ namespace KesTuner
             {
                 btnRun.Enabled = true;
             }
+        }
+
+        // Пароли сбрасываются из полей и из объекта опций сразу после использования
+        private void ClearPasswords(DiscoveryOptions opt)
+        {
+            txtPassword.Clear();
+            txtClusterPwd.Clear();
+            opt.SqlPassword = "";
+            opt.ClusterPassword = "";
         }
 
         private void ShowResult(DiscoveryResult r)
@@ -288,8 +376,16 @@ namespace KesTuner
             sb.AppendLine("KASPERSKY");
             sb.AppendLine(r.Kav == null ? "  не найден" : "  " + r.Kav.ProductName + "  →  " + r.Kav.CommandExe);
             sb.AppendLine();
+            sb.AppendLine("СЛУЖБЫ 1С И SQL");
+            if (r.Services.Count == 0) sb.AppendLine("  не найдены");
+            foreach (var s in r.Services)
+                sb.AppendLine("  " + s.Name + ": " + (string.IsNullOrEmpty(s.State) ? "состояние неизвестно" : s.State));
+            sb.AppendLine();
             sb.AppendLine("1С:ПРЕДПРИЯТИЕ");
-            sb.AppendLine("  каталогов bin: " + r.OneCBinDirs.Count + ";  исполняемых файлов: " + r.OneCExePaths.Count + ";  баз: " + r.OneCBases.Count);
+            sb.AppendLine("  каталогов bin: " + r.OneCBinDirs.Count + ";  исполняемых файлов: " + r.OneCExePaths.Count +
+                          ";  файловых баз: " + r.OneCBases.Count + ";  rac: " + (r.RacPath ?? "не найден"));
+            foreach (var c in r.Clusters)
+                sb.AppendLine("  кластер «" + c.Name + "» " + c.Host + ":" + c.Port + ", баз: " + r.RacInfobases.Count(b => b.ClusterId == c.Id));
             foreach (var b in r.OneCBases)
             {
                 sb.AppendLine("    - " + b.Name + " (" + b.Kind + ")  " +
@@ -382,11 +478,12 @@ namespace KesTuner
                 return;
             }
             var files = Report.Write(last);
-            Log("Отчёт сохранён: " + files[0]);
-            Log("CSV сохранён: " + files[1]);
-            SetStatus("Отчёт сохранён: " + files[0]);
+            foreach (var f in files) Log("Сохранено: " + f);
+            SetStatus("Отчёты сохранены в " + Report.Dir);
             MessageBox.Show(this,
-                "Отчёт: " + files[0] + Environment.NewLine + "CSV для Excel: " + files[1],
+                "TXT: " + files[0] + Environment.NewLine +
+                "CSV: " + files[1] + Environment.NewLine +
+                "HTML: " + files[2],
                 "Файлы сохранены", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
@@ -405,7 +502,7 @@ namespace KesTuner
             Process.Start("explorer.exe", "\"" + Report.Dir + "\"");
         }
 
-        // ---------------- Kaspersky ----------------
+        // ---------------- Kaspersky, проверки ----------------
 
         private async Task<KavInfo> GetKavAsync()
         {
@@ -461,6 +558,27 @@ namespace KesTuner
             txtKavOut.Text = "=== Оптимизация Windows ===" + Environment.NewLine + text;
             Log("Оптимизация Windows выполнена");
             SetStatus("Готово: оптимизация Windows.");
+        }
+
+        private async Task HealthAsync()
+        {
+            SetStatus("Проверка после настройки... Подождите.");
+            var opt = CurrentOptions();
+            try
+            {
+                var lines = await Task.Run(() => HealthCheck.Run(last, opt));
+                ClearPasswords(opt);
+                txtKavOut.Text = "=== Проверка после настройки " + DateTime.Now.ToString("HH:mm") + " ===" +
+                                 Environment.NewLine + string.Join(Environment.NewLine, lines);
+                Log("Проверка после настройки выполнена");
+                SetStatus("Проверка завершена.");
+            }
+            catch (Exception ex)
+            {
+                ClearPasswords(opt);
+                Log("ОШИБКА проверки: " + ex);
+                SetStatus("Ошибка проверки: " + ex.Message);
+            }
         }
 
         // ---------------- служебное ----------------

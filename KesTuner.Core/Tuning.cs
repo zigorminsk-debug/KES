@@ -1,10 +1,8 @@
-using System;
-using System.Diagnostics;
 using System.Text;
 
 namespace KesTuner
 {
-    internal static class WindowsTuning
+    public static class WindowsTuning
     {
         public static string Apply()
         {
@@ -19,27 +17,9 @@ namespace KesTuner
 
         private static string Run(string file, string args, string title)
         {
-            try
-            {
-                var psi = new ProcessStartInfo(file, args)
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-                using (var p = Process.Start(psi))
-                {
-                    p.StandardOutput.ReadToEnd();
-                    p.StandardError.ReadToEnd();
-                    p.WaitForExit();
-                    return (p.ExitCode == 0 ? "[OK] " : "[!!] ") + title;
-                }
-            }
-            catch (Exception ex)
-            {
-                return "[!!] " + title + ": " + ex.Message;
-            }
+            var res = ProcessRunner.Run(file, args, 60000, Util.Oem());
+            if (res.StartError != null) return "[!!] " + title + ": " + res.StartError;
+            return (res.ExitCode == 0 ? "[OK] " : "[!!] ") + title;
         }
     }
 }

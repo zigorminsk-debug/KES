@@ -3,36 +3,42 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Text;
-using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 using Microsoft.Win32;
 
 namespace KesTuner
 {
-    internal sealed class DiscoveryOptions
+    public sealed class DiscoveryOptions
     {
         public string SqlLogin = "";
         public string SqlPassword = "";
         public bool UseWindowsAuth;
+        public bool TrustServerCertificate;     // по умолчанию сертификат SQL проверяется
+        public string RasHost = "localhost:1545";
+        public string ClusterUser = "";
+        public string ClusterPassword = "";
         public List<string> ExtraSqlServers = new List<string>();
         public List<string> OneCSearchRoots = new List<string>();
     }
 
-    internal sealed class DiscoveryResult
+    public sealed class DiscoveryResult
     {
         public KavInfo Kav;
+        public List<ServiceInfo> Services = new List<ServiceInfo>();
         public List<string> OneCBinDirs = new List<string>();
         public List<string> OneCSrvInfoDirs = new List<string>();
         public List<string> OneCExePaths = new List<string>();
         public List<OneCBaseInfo> OneCBases = new List<OneCBaseInfo>();
+        public string RacPath;
+        public List<RacCluster> Clusters = new List<RacCluster>();
+        public List<RacInfobase> RacInfobases = new List<RacInfobase>();
         public List<SqlInstanceInfo> SqlInstances = new List<SqlInstanceInfo>();
         public List<string> SqlExePaths = new List<string>();
         public List<PathItem> Items = new List<PathItem>();
         public List<string> Log = new List<string>();
     }
 
-    internal static class Discovery
+    public static class Discovery
     {
         public static readonly string[] OneCExeNames =
         {
@@ -49,7 +55,7 @@ namespace KesTuner
             "*.mdf", "*.ndf", "*.ldf", "*.bak", "*.trn", "*.1CD", "*.cf", "*.dt"
         };
 
-        // Порт и пояснение. Диапазоны 1С проверьте по своему кластеру (ragent / rmngr / RAS).
+        // Порт и пояснение. Порты кластера из RAS добавляются отдельно.
         public static readonly string[][] Ports =
         {
             new[] { "1433", "MS SQL Server (TCP)" },
@@ -63,9 +69,11 @@ namespace KesTuner
         {
             var r = new DiscoveryResult();
             r.Kav = KavLocator.Find(r.Log);
+            r.Services = ServiceScanner.Find(r.Log);
             FindOneC(r);
             FindOneCBases(r, opt);
             FindSql(r, opt);
+            FindRac(r, opt);
             BuildItems(r);
             r.Log.Add("Пунктов для вставки: " + r.Items.Count);
             return r;
@@ -88,7 +96,18 @@ namespace KesTuner
                 var srv = Path.Combine(v8, "srvinfo");
                 if (Directory.Exists(srv)) r.OneCSrvInfoDirs.Add(srv);
             }
+
+            // Каталог bin берём и из путей служб 1С: это точнее, чем угадывать версию
+            foreach (var s in r.Services)
+            {
+                if (!s.Name.StartsWith("1C:", StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.IsNullOrEmpty(s.BinaryPath)) continue;
+                var dir = Path.GetDirectoryName(s.BinaryPath);
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) r.OneCBinDirs.Add(dir);
+            }
+
             r.OneCBinDirs = r.OneCBinDirs.Distinct(Util.Ic).ToList();
+            r.OneCSrvInfoDirs = r.OneCSrvInfoDirs.Distinct(Util.Ic).ToList();
             r.Log.Add("Каталогов bin 1С: " + r.OneCBinDirs.Count);
 
             foreach (var bin in r.OneCBinDirs)
@@ -106,7 +125,6 @@ namespace KesTuner
 
         private static void FindOneCBases(DiscoveryResult r, DiscoveryOptions opt)
         {
-            // Список баз 1С (ibases.v8i) каждого пользователя: файловые и клиент-серверные базы
             var usersRoot = Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
             if (!string.IsNullOrEmpty(usersRoot) && Directory.Exists(usersRoot))
             {
@@ -118,11 +136,18 @@ namespace KesTuner
                         continue;
 
                     var file = Path.Combine(userDir, "AppData", "Roaming", "1C", "1CEStart", "ibases.v8i");
-                    if (File.Exists(file)) ParseIbases(file, user, r);
+                    if (!File.Exists(file)) continue;
+                    try
+                    {
+                        r.OneCBases.AddRange(Parsers.ParseIbases(TextFiles.Read(file).Split('\n'), user));
+                    }
+                    catch (Exception ex)
+                    {
+                        r.Log.Add("Не удалось прочитать " + file + ": " + ex.Message);
+                    }
                 }
             }
 
-            // Ручные корни: поиск файлов 1Cv8.1CD
             foreach (var root in opt.OneCSearchRoots)
             {
                 if (!Directory.Exists(root))
@@ -145,54 +170,6 @@ namespace KesTuner
             }
         }
 
-        private static void ParseIbases(string file, string owner, DiscoveryResult r)
-        {
-            string currentName = null;
-            try
-            {
-                foreach (var raw in File.ReadAllLines(file, Encoding.UTF8))
-                {
-                    var line = raw.Trim();
-                    if (line.StartsWith("[") && line.EndsWith("]"))
-                    {
-                        currentName = line.Substring(1, line.Length - 2);
-                        continue;
-                    }
-                    if (!line.StartsWith("Connect=", StringComparison.OrdinalIgnoreCase)) continue;
-
-                    var connect = line.Substring("Connect=".Length);
-                    var fm = Regex.Match(connect, "File=\"([^\"]+)\"", RegexOptions.IgnoreCase);
-                    if (fm.Success)
-                    {
-                        r.OneCBases.Add(new OneCBaseInfo
-                        {
-                            Name = currentName ?? "(без имени)",
-                            Kind = "файловая",
-                            Owner = owner,
-                            Path = fm.Groups[1].Value.TrimEnd('\\')
-                        });
-                        continue;
-                    }
-                    var sm = Regex.Match(connect, "Srvr=\"([^\"]+)\";\\s*Ref=\"([^\"]+)\"", RegexOptions.IgnoreCase);
-                    if (sm.Success)
-                    {
-                        r.OneCBases.Add(new OneCBaseInfo
-                        {
-                            Name = currentName ?? "(без имени)",
-                            Kind = "клиент-серверная",
-                            Owner = owner,
-                            Server = sm.Groups[1].Value,
-                            Ref = sm.Groups[2].Value
-                        });
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                r.Log.Add("Не удалось прочитать " + file + ": " + ex.Message);
-            }
-        }
-
         private static void ScanForOneCd(string dir, int depth, List<string> found)
         {
             if (depth > 6 || found.Count > 500) return;
@@ -211,13 +188,31 @@ namespace KesTuner
             catch (IOException) { }
         }
 
+        // ---------------- RAS / кластер ----------------
+
+        private static void FindRac(DiscoveryResult r, DiscoveryOptions opt)
+        {
+            r.RacPath = Rac.FindExe(r.OneCBinDirs);
+            if (r.RacPath == null)
+            {
+                r.Log.Add("rac.exe не найден: данные кластера 1С (RAS) недоступны");
+                return;
+            }
+
+            r.Clusters = Rac.Clusters(r.RacPath, opt.RasHost, r.Log);
+            foreach (var c in r.Clusters)
+            {
+                r.RacInfobases.AddRange(Rac.Infobases(r.RacPath, opt.RasHost, c.Id,
+                    opt.ClusterUser, opt.ClusterPassword, r.Log));
+            }
+        }
+
         // ---------------- SQL ----------------
 
         private static void FindSql(DiscoveryResult r, DiscoveryOptions opt)
         {
             var machine = Environment.MachineName;
 
-            // Локальные экземпляры из реестра
             using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
             using (var names = root.OpenSubKey(@"SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\SQL"))
             {
@@ -245,7 +240,6 @@ namespace KesTuner
             }
             r.Log.Add("Локальных экземпляров SQL в реестре: " + r.SqlInstances.Count);
 
-            // Серверы, указанные вручную
             foreach (var s in opt.ExtraSqlServers)
                 r.SqlInstances.Add(new SqlInstanceInfo { Name = "(вручную)", ServerName = s, Manual = true });
 
@@ -265,33 +259,16 @@ namespace KesTuner
 
         private static void QuerySqlInstance(SqlInstanceInfo info, DiscoveryOptions opt, DiscoveryResult r)
         {
-            // Логин пустой или стоит галочка Windows-аутентификации -> интегрированная защита
-            bool integrated = opt.UseWindowsAuth || string.IsNullOrWhiteSpace(opt.SqlLogin);
-
-            var csb = new SqlConnectionStringBuilder
-            {
-                DataSource = info.ServerName,
-                InitialCatalog = "master",
-                ConnectTimeout = 10,
-                Encrypt = true,
-                TrustServerCertificate = true,
-                IntegratedSecurity = integrated
-            };
-            if (!integrated)
-            {
-                csb.UserID = opt.SqlLogin;
-                csb.Password = opt.SqlPassword;
-            }
-
             try
             {
-                using (var conn = new SqlConnection(csb.ConnectionString))
+                using (var conn = SqlConn.Open(info.ServerName, opt.SqlLogin, opt.SqlPassword,
+                                               opt.UseWindowsAuth, opt.TrustServerCertificate))
                 {
-                    conn.Open();
+                    bool integrated = opt.UseWindowsAuth || string.IsNullOrWhiteSpace(opt.SqlLogin);
                     info.Connected = true;
                     info.AuthMode = integrated ? "Windows-аутентификация" : "SQL-логин " + opt.SqlLogin;
 
-                    var props = Query(conn,
+                    var props = SqlConn.Query(conn,
                         "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)), " +
                         "CAST(SERVERPROPERTY('Edition') AS nvarchar(256)), " +
                         "CAST(SERVERPROPERTY('InstanceDefaultDataPath') AS nvarchar(512)), " +
@@ -304,7 +281,7 @@ namespace KesTuner
                         info.DefaultLogPath = Util.S(props[0][3]);
                     }
 
-                    foreach (var row in Query(conn,
+                    foreach (var row in SqlConn.Query(conn,
                         "SELECT DB_NAME(mf.database_id), mf.physical_name, mf.type_desc " +
                         "FROM sys.master_files AS mf ORDER BY 1, 2"))
                     {
@@ -316,7 +293,7 @@ namespace KesTuner
                         });
                     }
 
-                    foreach (var row in Query(conn,
+                    foreach (var row in SqlConn.Query(conn,
                         "SELECT name, state_desc, recovery_model_desc FROM sys.databases ORDER BY name"))
                     {
                         info.Databases.Add(Util.S(row[0]) + " [" + Util.S(row[1]) + ", модель восстановления: " + Util.S(row[2]) + "]");
@@ -324,7 +301,7 @@ namespace KesTuner
 
                     try
                     {
-                        foreach (var row in Query(conn,
+                        foreach (var row in SqlConn.Query(conn,
                             "SELECT DISTINCT TOP (1000) bmf.physical_device_name " +
                             "FROM msdb.dbo.backupmediafamily AS bmf " +
                             "WHERE bmf.physical_device_name IS NOT NULL"))
@@ -344,22 +321,6 @@ namespace KesTuner
                 info.Error = ex.Message;
                 r.Log.Add("SQL НЕ подключено: " + info.ServerName + " — " + ex.Message);
             }
-        }
-
-        private static List<object[]> Query(SqlConnection conn, string sql)
-        {
-            var rows = new List<object[]>();
-            using (var cmd = new SqlCommand(sql, conn) { CommandTimeout = 30 })
-            using (var rd = cmd.ExecuteReader())
-            {
-                while (rd.Read())
-                {
-                    var row = new object[rd.FieldCount];
-                    rd.GetValues(row);
-                    rows.Add(row);
-                }
-            }
-            return rows;
         }
 
         // ---------------- общие ----------------
@@ -388,7 +349,7 @@ namespace KesTuner
 
         // ---------------- пункты для вставки ----------------
 
-        private static void BuildItems(DiscoveryResult r)
+        public static void BuildItems(DiscoveryResult r)
         {
             var seen = new HashSet<string>(Util.Ic);
 
@@ -416,6 +377,20 @@ namespace KesTuner
                 else
                     Add(r, seen, "1С: серверная база (справка)", "Srvr=\"" + b.Server + "\";Ref=\"" + b.Ref + "\"",
                         b.Name + ". Данные лежат в SQL: см. раздел SQL ниже.");
+            }
+
+            foreach (var ib in r.RacInfobases)
+            {
+                if (!string.IsNullOrEmpty(ib.DbName))
+                    Add(r, seen, "1С: база в SQL (имя БД из RAS)", ib.DbName,
+                        ib.Name + " · сервер БД " + ib.DbServer + " · " + ib.Dbms + ". Файлы этой БД см. в разделе SQL.");
+            }
+
+            foreach (var c in r.Clusters)
+            {
+                if (c.Port > 0)
+                    Add(r, seen, "Порт / протокол (только при блокировке)", c.Port.ToString(),
+                        "Порт кластера 1С «" + c.Name + "» (из RAS). Добавлять, только если KES блокирует трафик.");
             }
 
             var folderDbs = new Dictionary<string, List<string>>(Util.Ic);
@@ -468,7 +443,7 @@ namespace KesTuner
 
             foreach (var kv in backupFolders)
                 Add(r, seen, "SQL: папка бэкапов (по истории msdb)", kv.Key,
-                    "Экземпляры: " + string.Join(", ", kv.Value) + ". Также папка бэкапов 1С, если она совпадает.");
+                    "Экземпляры: " + string.Join(", ", kv.Value) + ".");
 
             foreach (var exe in r.SqlExePaths)
                 Add(r, seen, "SQL: процесс (полный путь)", exe,

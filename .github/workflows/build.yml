@@ -20,6 +20,13 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          # Если тесты падают, сборка и релиз не создаются
+          dotnet test tests/KesTuner.Tests/KesTuner.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Compute build version
         shell: pwsh
         run: |
