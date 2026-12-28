@@ -23,7 +23,11 @@ namespace KesTuner
             foreach (var s in r.Services)
             {
                 var ok = string.Equals(s.State, "RUNNING", StringComparison.OrdinalIgnoreCase);
-                lines.Add((ok ? "[OK] " : "[!!] ") + "Служба " + s.Name + ": " + (string.IsNullOrEmpty(s.State) ? "состояние неизвестно" : s.State));
+                // Служба WID (##WID) — внутренняя база Windows, не SQL Server для 1С: её остановка не ошибка
+                var isWid = s.Name.IndexOf("##WID", StringComparison.OrdinalIgnoreCase) >= 0;
+                var prefix = ok ? "[OK] " : (isWid ? "[??] " : "[!!] ");
+                var note = isWid ? " (внутренняя база Windows WID, не ваш SQL: игнорировать, если не используется)" : "";
+                lines.Add(prefix + "Служба " + s.Name + ": " + (string.IsNullOrEmpty(s.State) ? "состояние неизвестно" : s.State) + note);
             }
 
             foreach (var s in r.SqlInstances)
